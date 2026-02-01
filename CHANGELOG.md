@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-02-01
+
+### Added
+- Initial release
+- Native Forminator integration
+- Global settings wizard (URL, API username, API token)
+- Per-form settings (list selection, email field mapping, name field mapping)
+- Automatic subscriber creation on form submission
+- Support for existing subscribers (adds to new lists without duplicating)
+- Custom isotipo icon for Forminator UI
+- Connection test during setup
+- Disconnect functionality
+
+### Technical
+- Extends `Forminator_Integration` class
+- Implements `Forminator_Integration_Form_Settings` for per-form config
+- Implements `Forminator_Integration_Form_Hooks` for form submission handling
+- Uses Listmonk REST API v1

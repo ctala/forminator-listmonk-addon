@@ -470,7 +470,10 @@ final class Forminator_Integration_Listmonk extends Forminator_Integration {
                     'Content-Type'  => 'application/json',
                 ),
                 'body'    => wp_json_encode( array(
-                    'lists' => $new_lists,
+                    'email'  => $subscriber['email'],
+                    'name'   => $subscriber['name'],
+                    'status' => $subscriber['status'],
+                    'lists'  => $new_lists,
                 ) ),
                 'timeout' => 15,
             )

@@ -53,8 +53,20 @@ A WordPress plugin that integrates [Forminator](https://wordpress.org/plugins/fo
 1. Log in to your Listmonk admin panel
 2. Go to **Settings → Users**
 3. Create a new user with type **API**
-4. Assign appropriate permissions (at minimum: `subscribers:manage`, `lists:get_all`)
+4. Allow the account to read and manage subscribers and to read and manage the lists selected in Forminator.
 5. Save and copy the generated API token
+
+## Existing subscribers
+
+If Listmonk reports a duplicate, the add-on looks up the exact email address. It adds only the missing membership and leaves existing memberships, including opt-outs, unchanged. It skips visible blocklisted addresses.
+
+A list-scoped account may receive a conflict without being able to see the subscriber. In that case, the add-on checks the configured list and looks for a previous opt-out. Only active, public, single opt-in lists are eligible for this fallback. It requires public subscriptions to be enabled in Listmonk. The public request sends only the email and list UUID. A failed lookup stops the operation.
+
+The opt-out check and public request are separate API calls. A concurrent change between them is subject to Listmonk's public subscription policy. The initial create request for new addresses still preconfirms subscriptions. Use forms that collect the necessary consent.
+
+## Regression tests
+
+Run `php tests/subscriptions.php` from the plugin directory. The tests simulate WordPress HTTP calls and require no server or credentials.
 
 ## File Structure
 
@@ -67,6 +79,7 @@ forminator-listmonk-addon/
 ├── assets/
 │   ├── icon.png                               # Plugin icon
 │   └── icon@2x.png                            # Retina icon
+├── tests/subscriptions.php                    # Offline regression tests
 ├── README.md
 ├── CHANGELOG.md
 └── LICENSE

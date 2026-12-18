@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Add existing subscribers to the selected list without replacing their profile or other memberships.
+- Handle duplicates outside the API account's list scope using a verified public list. Check for opt-outs before sending a public request.
+- Report failed lookups and unsuccessful membership requests to Forminator.
+
 ## [1.0.0] - 2026-02-01
 
 ### Added

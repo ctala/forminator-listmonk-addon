@@ -60,9 +60,11 @@ A WordPress plugin that integrates [Forminator](https://wordpress.org/plugins/fo
 
 If Listmonk reports a duplicate, the add-on looks up the exact email address. It adds only the missing membership and leaves existing memberships, including opt-outs, unchanged. It skips visible blocklisted addresses.
 
-A list-scoped account may receive a conflict without being able to see the subscriber. In that case, the add-on checks the configured list and looks for a previous opt-out. Only active, public, single opt-in lists are eligible for this fallback. It requires public subscriptions to be enabled in Listmonk. The public request sends only the email and list UUID. A failed lookup stops the operation.
+A list-scoped account may receive a conflict without being able to see the subscriber. In that case, the add-on checks the configured list and looks for a previous opt-out. Only active, public lists are eligible for this fallback. It requires public subscriptions to be enabled in Listmonk. The public request sends only the email and list UUID. A failed lookup stops the operation.
 
-The opt-out check and public request are separate API calls. A concurrent change between them is subject to Listmonk's public subscription policy. The initial create request for new addresses still preconfirms subscriptions. Use forms that collect the necessary consent.
+The opt-out check and public request are separate API calls. A concurrent change between them is subject to Listmonk's public subscription policy. New subscriptions are never preconfirmed by the plugin. On single opt-in lists, Listmonk can deliver regular campaigns to unconfirmed memberships. On double opt-in lists, enable confirmation emails in Listmonk and tell users to check their inbox. For a duplicate joining a public double opt-in list, the add-on requests confirmation via the public endpoint and checks the reported opt-in result. A duplicate missing a private double opt-in membership requires administrator review. Existing memberships do not trigger another request.
+
+Use forms that explicitly collect consent to receive the newsletter.
 
 ## Regression tests
 

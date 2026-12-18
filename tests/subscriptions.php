@@ -96,7 +96,7 @@ $query   = rawurlencode( "subscribers.email = 'o''neill+form@example.org'" );
 $create  = function ( $response ) {
     return array( 'POST', 'subscribers', $response, array(
         'email' => ADDRESS, 'name' => 'New name', 'status' => 'enabled',
-        'lists' => array( 37 ), 'preconfirm_subscriptions' => true,
+        'lists' => array( 37 ), 'preconfirm_subscriptions' => false,
     ) );
 };
 $conflict = $create( reply( 409 ) );
@@ -107,6 +107,11 @@ $visible  = array(
     'id' => 82, 'email' => strtoupper( ADDRESS ), 'name' => 'Original name',
     'lists' => array( array( 'id' => 12 ) ), 'status' => 'enabled', 'attribs' => array( 'keep' => true ),
 );
+$list   = array( 'id' => 37, 'uuid' => UUID_TARGET, 'type' => 'public', 'optin' => 'single', 'status' => 'active' );
+$target = function ( $response ) {
+    return array( 'GET', 'lists/37', $response, null );
+};
+$readable = $target( reply( 200, $list ) );
 $found = $lookup( results( $visible ) );
 $add   = function ( $response ) {
     return array( 'PUT', 'subscribers/lists', $response, array(
@@ -121,10 +126,10 @@ foreach ( array( 0, -37, '37x', '37.1', '37,42', '999999999999999999999', true, 
 run_case( 'Create', array( $create( reply( 201 ) ) ), true, 37 );
 run_case( 'No fallback after denied creation', array( $create( reply( 403 ) ) ), false );
 run_case( 'No fallback after transport failure', array( $create( $error ) ), false );
-run_case( 'Add only the new membership', array( $conflict, $found, $add( reply() ) ), true );
-run_case( 'Rejected list update', array( $conflict, $found, $add( reply( 200, false ) ) ), false );
-run_case( 'Failed list update', array( $conflict, $found, $add( reply( 422 ) ) ), false );
-run_case( 'Transport failure on update', array( $conflict, $found, $add( $error ) ), false );
+run_case( 'Add only the new membership', array( $conflict, $found, $readable, $add( reply() ) ), true );
+run_case( 'Rejected list update', array( $conflict, $found, $readable, $add( reply( 200, false ) ) ), false );
+run_case( 'Failed list update', array( $conflict, $found, $readable, $add( reply( 422 ) ) ), false );
+run_case( 'Transport failure on update', array( $conflict, $found, $readable, $add( $error ) ), false );
 foreach ( array( 'confirmed', 'unconfirmed', 'unsubscribed' ) as $status ) {
     $member = $visible;
     $member['lists'][] = array( 'id' => 37, 'subscription_status' => $status );
@@ -146,18 +151,13 @@ foreach ( array( array( 'id' => 0 ), array( 'email' => 'other@example.org' ), ar
 run_case( 'Multiple matches', array( $conflict, $lookup( results( $visible, $visible ) ) ), false );
 
 $hidden = $lookup( results() );
-$list   = array( 'id' => 37, 'uuid' => UUID_TARGET, 'type' => 'public', 'optin' => 'single', 'status' => 'active' );
-$target = function ( $response ) {
-    return array( 'GET', 'lists/37', $response, null );
-};
-$readable = $target( reply( 200, $list ) );
 $prior    = function ( $response ) use ( $query ) {
     return array( 'GET', 'subscribers?list_id=37&subscription_status=unsubscribed&query=' . $query, $response, null );
 };
 $public   = function ( $response ) {
     return array( 'POST', 'public/subscription', $response, array( 'email' => ADDRESS, 'list_uuids' => array( UUID_TARGET ) ) );
 };
-foreach ( array( 'id' => 12, 'type' => 'private', 'optin' => 'double', 'status' => 'archived', 'uuid' => 'invalid' ) as $key => $value ) {
+foreach ( array( 'id' => 12, 'type' => 'private', 'optin' => 'unsupported', 'status' => 'archived', 'uuid' => 'invalid' ) as $key => $value ) {
     $wrong = array_replace( $list, array( $key => $value ) );
     run_case( "Reject ineligible list $key", array( $conflict, $hidden, $target( reply( 200, $wrong ) ) ), false );
 }
@@ -171,6 +171,21 @@ run_case( 'Existing opt-out', array( $conflict, $hidden, $readable, $prior( resu
 run_case( 'Scoped duplicate', array( $conflict, $hidden, $readable, $prior( results() ), $public( reply( 200, array( 'has_optin' => false ) ) ) ), true );
 foreach ( array( reply( 403 ), reply( 302 ), reply( 200, null ), $error ) as $bad ) {
     run_case( 'Failed public request', array( $conflict, $hidden, $readable, $prior( results() ), $public( $bad ) ), false );
+}
+
+$double = $target( reply( 200, array_replace( $list, array( 'optin' => 'double' ) ) ) );
+$private_double = $target( reply( 200, array_replace( $list, array( 'type' => 'private', 'optin' => 'double' ) ) ) );
+$private_single = $target( reply( 200, array_replace( $list, array( 'type' => 'private' ) ) ) );
+run_case( 'Existing visible subscriber to a private single opt-in list', array( $conflict, $found, $private_single, $add( reply() ) ), true );
+foreach ( array( $found, $hidden ) as $seen ) {
+    $steps = array( $conflict, $seen, $double, $prior( results() ) );
+    run_case( 'Request confirmation for a public double opt-in list',
+        array_merge( $steps, array( $public( reply( 200, array( 'has_optin' => true ) ) ) ) ), true );
+    run_case( 'Do not report success if the confirmation was skipped',
+        array_merge( $steps, array( $public( reply( 200, array( 'has_optin' => false ) ) ) ) ), false );
+    run_case( 'No public fallback for a private double opt-in list', array( $conflict, $seen, $private_double ), false );
+    run_case( 'No confirmation request after opt-out', array( $conflict, $seen, $double, $prior( results( $member ) ) ), true );
+    run_case( 'Do not guess opt-in policy if list lookup fails', array( $conflict, $seen, $target( reply( 403 ) ) ), false );
 }
 
 echo "$count subscription cases passed on PHP " . PHP_VERSION . "\n";

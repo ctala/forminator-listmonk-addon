@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Respect double opt-in for new subscriptions and public list duplicates. Never preconfirm a new address.
 - Add existing subscribers to the selected list without replacing their profile or other memberships.
 - Handle duplicates outside the API account's list scope using a verified public list. Check for opt-outs before sending a public request.
 - Report failed lookups and unsuccessful membership requests to Forminator.

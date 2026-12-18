@@ -378,6 +378,14 @@ final class Forminator_Integration_Listmonk extends Forminator_Integration {
      * @return true|WP_Error
      */
     public function add_subscriber( $email, $name, $list_id ) {
+        // Forminator stores the configured list IDs as strings.
+        if ( ! ( is_string( $list_id ) || is_int( $list_id ) )
+            || ! preg_match( '/^[1-9][0-9]*$/D', (string) $list_id )
+            || (string) (int) $list_id !== (string) $list_id ) {
+            return new WP_Error( 'listmonk_error', __( 'Invalid list ID', 'forminator-listmonk' ) );
+        }
+        $list_id = (int) $list_id;
+
         $api_url   = $this->get_setting( 'api_url', '' );
         $api_user  = $this->get_setting( 'api_user', '' );
         $api_token = $this->get_setting( 'api_token', '' );
@@ -393,10 +401,12 @@ final class Forminator_Integration_Listmonk extends Forminator_Integration {
                     'email'                    => $email,
                     'name'                     => $name,
                     'status'                   => 'enabled',
-                    'lists'                    => array( intval( $list_id ) ),
-                    'preconfirm_subscriptions' => true,
+                    'lists'                    => array( $list_id ),
+                    // Let Listmonk enforce the opt-in policy at the time of creation.
+                    'preconfirm_subscriptions' => false,
                 ) ),
-                'timeout' => 15,
+                'redirection' => 0,
+                'timeout'     => 15,
             )
         );
 
@@ -405,7 +415,7 @@ final class Forminator_Integration_Listmonk extends Forminator_Integration {
         }
 
         $code = wp_remote_retrieve_response_code( $response );
-        
+
         if ( 409 === $code ) {
             return $this->add_existing_to_list( $email, $list_id );
         }
@@ -420,69 +430,139 @@ final class Forminator_Integration_Listmonk extends Forminator_Integration {
     }
 
     /**
-     * Add existing subscriber to list
-     *
-     * @param string $email Email.
-     * @param int    $list_id List ID.
-     * @return true|WP_Error
+     * Return a verified result set. An error must never look like an empty search.
      */
-    private function add_existing_to_list( $email, $list_id ) {
-        $api_url   = $this->get_setting( 'api_url', '' );
-        $api_user  = $this->get_setting( 'api_user', '' );
-        $api_token = $this->get_setting( 'api_token', '' );
-
-        $response = wp_remote_get(
-            trailingslashit( $api_url ) . 'api/subscribers?query=' . urlencode( "email = '" . $email . "'" ),
-            array(
-                'headers' => array(
-                    'Authorization' => 'Basic ' . base64_encode( $api_user . ':' . $api_token ),
-                ),
-                'timeout' => 15,
-            )
-        );
-
+    private function lookup_subscribers( $url, $auth ) {
+        $response = wp_remote_get( $url, $auth );
         if ( is_wp_error( $response ) ) {
             return $response;
         }
 
-        $body = json_decode( wp_remote_retrieve_body( $response ), true );
-        
-        if ( empty( $body['data']['results'] ) ) {
-            return new WP_Error( 'listmonk_error', __( 'Subscriber not found', 'forminator-listmonk' ) );
+        $data = json_decode( wp_remote_retrieve_body( $response ), true )['data'] ?? null;
+        if ( 200 !== wp_remote_retrieve_response_code( $response )
+            || ! isset( $data['total'], $data['results'] ) || ! is_array( $data['results'] )
+            || count( $data['results'] ) !== $data['total'] ) {
+            return new WP_Error( 'listmonk_error', __( 'Subscriber lookup failed', 'forminator-listmonk' ) );
+        }
+        return $data['results'];
+    }
+
+    /**
+     * Resolve a duplicate without replacing the profile or its list memberships.
+     */
+    private function add_existing_to_list( $email, $list_id ) {
+        $base  = trailingslashit( $this->get_setting( 'api_url' ) ) . 'api/';
+        $auth  = array(
+            'headers'     => array(
+                'Authorization' => 'Basic ' . base64_encode( $this->get_setting( 'api_user' ) . ':' . $this->get_setting( 'api_token' ) ),
+            ),
+            'redirection' => 0,
+            'timeout'     => 15,
+        );
+        $query = rawurlencode( "subscribers.email = '" . str_replace( "'", "''", $email ) . "'" );
+        $rows  = $this->lookup_subscribers( $base . 'subscribers?query=' . $query, $auth );
+        if ( is_wp_error( $rows ) ) {
+            return $rows;
         }
 
-        $subscriber    = $body['data']['results'][0];
-        $subscriber_id = $subscriber['id'];
-        $current_lists = array_column( $subscriber['lists'] ?? array(), 'id' );
+        // A list-scoped account can receive a conflict for an invisible subscriber.
+        if ( empty( $rows ) ) {
+            return $this->add_missing_membership( $email, $list_id, $base, $auth, $query );
+        }
 
-        if ( in_array( intval( $list_id ), $current_lists, true ) ) {
+        $subscriber = $rows[0] ?? array();
+        if ( 1 !== count( $rows ) || ! is_int( $subscriber['id'] ?? null ) || $subscriber['id'] < 1
+            || ! is_string( $subscriber['email'] ?? null ) || 0 !== strcasecmp( $subscriber['email'], $email ) ) {
+            return new WP_Error( 'listmonk_error', __( 'Ambiguous subscriber lookup', 'forminator-listmonk' ) );
+        }
+        if ( 'blocklisted' === ( $subscriber['status'] ?? '' ) ) {
+            return true;
+        }
+        if ( 'enabled' !== ( $subscriber['status'] ?? '' ) || ! is_array( $subscriber['lists'] ?? null ) ) {
+            return new WP_Error( 'listmonk_error', __( 'Incomplete subscriber details', 'forminator-listmonk' ) );
+        }
+        foreach ( $subscriber['lists'] as $list ) {
+            if ( ! is_int( $list['id'] ?? null ) ) {
+                return new WP_Error( 'listmonk_error', __( 'Invalid list membership', 'forminator-listmonk' ) );
+            }
+            if ( $list_id === $list['id'] ) {
+                // Includes unsubscribed and unconfirmed memberships.
+                return true;
+            }
+        }
+
+        return $this->add_missing_membership( $email, $list_id, $base, $auth, $query, $subscriber['id'] );
+    }
+
+    /**
+     * Listmonk's bulk add does not send confirmation mail. A double opt-in
+     * duplicate must use the public subscription flow or stop without a write.
+     */
+    private function add_missing_membership( $email, $list_id, $base, $auth, $query, $subscriber_id = null ) {
+        $response = wp_remote_get( $base . 'lists/' . $list_id, $auth );
+        if ( is_wp_error( $response ) ) {
+            return $response;
+        }
+        $list = json_decode( wp_remote_retrieve_body( $response ), true )['data'] ?? null;
+        if ( 200 !== wp_remote_retrieve_response_code( $response ) || $list_id !== ( $list['id'] ?? null )
+            || ! in_array( $list['type'] ?? '', array( 'public', 'private' ), true )
+            || ! in_array( $list['optin'] ?? '', array( 'single', 'double' ), true )
+            || 'active' !== ( $list['status'] ?? '' ) || ! wp_is_uuid( $list['uuid'] ?? '' ) ) {
+            return new WP_Error( 'listmonk_error', __( 'List verification failed', 'forminator-listmonk' ) );
+        }
+
+        if ( null !== $subscriber_id && 'single' === $list['optin'] ) {
+            // Omit status so a concurrent opt-out is not overwritten by the list operation.
+            $auth['method']                  = 'PUT';
+            $auth['headers']['Content-Type'] = 'application/json';
+            $auth['body']                    = wp_json_encode( array(
+                'ids'             => array( $subscriber_id ),
+                'action'          => 'add',
+                'target_list_ids' => array( $list_id ),
+            ) );
+            return $this->subscription_result( wp_remote_request( $base . 'subscribers/lists', $auth ) );
+        }
+        if ( 'public' !== $list['type'] ) {
+            return new WP_Error( 'listmonk_error', __( 'Cannot use public subscription for a private list', 'forminator-listmonk' ) );
+        }
+
+        $url   = $base . 'subscribers?list_id=' . $list_id . '&subscription_status=unsubscribed&query=' . $query;
+        $prior = $this->lookup_subscribers( $url, $auth );
+        if ( is_wp_error( $prior ) ) {
+            return $prior;
+        }
+        if ( ! empty( $prior ) ) {
             return true;
         }
 
-        $new_lists = array_merge( $current_lists, array( intval( $list_id ) ) );
-
-        $update_response = wp_remote_request(
-            trailingslashit( $api_url ) . 'api/subscribers/' . $subscriber_id,
+        // Do not pass API credentials, a name or profile data to the public endpoint.
+        $response = wp_remote_post(
+            $base . 'public/subscription',
             array(
-                'method'  => 'PUT',
-                'headers' => array(
-                    'Authorization' => 'Basic ' . base64_encode( $api_user . ':' . $api_token ),
-                    'Content-Type'  => 'application/json',
-                ),
-                'body'    => wp_json_encode( array(
-                    'email'  => $subscriber['email'],
-                    'name'   => $subscriber['name'],
-                    'status' => $subscriber['status'],
-                    'lists'  => $new_lists,
+                'headers'     => array( 'Content-Type' => 'application/json' ),
+                'redirection' => 0,
+                'timeout'     => 15,
+                'body'        => wp_json_encode( array(
+                    'email'      => $email,
+                    'list_uuids' => array( $list['uuid'] ),
                 ) ),
-                'timeout' => 15,
             )
         );
+        return $this->subscription_result( $response, $list['optin'] );
+    }
 
-        if ( is_wp_error( $update_response ) ) {
-            return $update_response;
+    /**
+     * Propagate transport errors and unsuccessful responses to Forminator.
+     */
+    private function subscription_result( $response, $optin = null ) {
+        if ( is_wp_error( $response ) ) {
+            return $response;
         }
-
+        $data = json_decode( wp_remote_retrieve_body( $response ), true )['data'] ?? null;
+        $ok   = null === $optin ? true === $data : ( $data['has_optin'] ?? null ) === ( 'double' === $optin );
+        if ( 200 !== wp_remote_retrieve_response_code( $response ) || ! $ok ) {
+            return new WP_Error( 'listmonk_error', __( 'Subscription request failed', 'forminator-listmonk' ) );
+        }
         return true;
     }
 }
